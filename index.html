@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<title>ASSIST</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#f3f6f5;color:#14211f}
+header{background:#0f766e;color:#fff;padding:14px 16px}
+header b{font-size:22px}header small{display:block;opacity:.85}
+main{max-width:640px;margin:auto;padding:16px}
+.card{background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 1px 4px #0001}
+h2{font-size:18px;margin:18px 0 8px}h3{margin:0 0 4px;font-size:16px}
+input,select,textarea{width:100%;font:inherit;padding:11px;margin:5px 0;border:1px solid #c8d3d1;border-radius:9px;background:#fff;color:inherit}
+button{font:inherit;padding:10px 14px;margin:5px 5px 0 0;border:0;border-radius:9px;background:#0f766e;color:#fff;cursor:pointer}
+button.alt{background:#e3ecea;color:#14211f}button.no{background:#fbe4e2;color:#9b1c10}
+button:disabled{opacity:.5}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.muted{color:#5d6d6a;font-size:14px}
+#msg{position:fixed;left:12px;right:12px;bottom:12px;max-width:620px;margin:auto;padding:12px;border-radius:10px;background:#14211f;color:#fff;display:none}
+</style>
+</head>
+<body>
+<header><b>🤝🏠 ASSIST</b><small>Your Business, Simplified.</small></header>
+<main id="app"><p>Chargement…</p></main>
+<div id="msg" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const app = document.getElementById('app');
+if (!window.supabase) app.innerHTML = '<p>Connexion impossible. Vérifiez votre réseau puis rechargez la page.</p>';
+const db = supabase.createClient('https://ltouwvwyegmqwpaoqfsv.supabase.co','sb_publishable_MX-1arAxvCGsJW4dA5KOCA_XXQdpbWv');
+let me = null, tab = 'home', timer;
+
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const when = d => new Date(d).toLocaleString('fr-FR',{weekday:'short',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});
+function say(t){const m=document.getElementById('msg');m.textContent=t;m.style.display='block';clearTimeout(timer);timer=setTimeout(()=>m.style.display='none',5000)}
+async function run(q){const {data,error}=await q;if(error){say(error.message);throw error}return data}
+const form = f => Object.fromEntries(new FormData(f));
+const isPro = () => me.user_metadata?.role === 'business';
+function onSubmit(sel, fn){
+  app.querySelectorAll(sel).forEach(f => f.onsubmit = async e => {
+    e.preventDefault(); const b=f.querySelector('button'); b.disabled=true;
+    try{await fn(form(f),f)}catch(err){console.error(err)}finally{b.disabled=false}
+  });
+}
+function onClick(sel, fn){app.querySelectorAll(sel).forEach(b=>b.onclick=async()=>{b.disabled=true;try{await fn(b.dataset)}catch(e){console.error(e)}finally{b.disabled=false}})}
+
+function authView(){
+  app.innerHTML = `
+  <div class="card"><h2>Se connecter</h2><form id="in">
+    <input name="email" type="email" placeholder="E-mail" required autocomplete="email">
+    <input name="password" type="password" placeholder="Mot de passe" required>
+    <button>Connexion</button></form></div>
+  <div class="card"><h2>Créer un compte</h2><form id="up">
+    <select name="role"><option value="customer">Je suis client</option><option value="business">Je suis professionnel</option></select>
+    <input name="name" placeholder="Votre nom" required maxlength="80">
+    <input name="email" type="email" placeholder="E-mail" required>
+    <input name="password" type="password" placeholder="Mot de passe (6 caractères minimum)" minlength="6" required>
+    <button>Créer mon compte</button></form></div>`;
+  onSubmit('#in', async v => { await run(db.auth.signInWithPassword(v)) });
+  onSubmit('#up', async v => {
+    const d = await run(db.auth.signUp({email:v.email,password:v.password,options:{data:{role:v.role,name:v.name}}}));
+    if(!d.session) say('Compte créé. Confirmez votre e-mail, puis connectez-vous.');
+  });
+}
+
+function shell(tabs, body){
+  app.innerHTML = `<nav>${tabs.map(([k,l])=>`<button data-tab="${k}" class="${k===tab?'':'alt'}">${l}</button>`).join('')}
+  <button data-tab="out" class="alt">Déconnexion</button></nav>${body}`;
+  onClick('[data-tab]', async d => { if(d.tab==='out') return run(db.auth.signOut()); tab=d.tab; await render() });
+}
+
+function apptCard(a, side){
+  const open = !['rejected','cancelled'].includes(a.status);
+  const mine = a.status==='proposed' && a.proposed_by===side;
+  const canConfirm = (a.status==='pending' && side==='business') || (a.status==='proposed' && !mine);
+  const label = {pending: side==='business'?'Nouvelle demande':'En attente de l’entreprise',
+    confirmed:'✅ Confirmé', rejected:'Refusé par l’entreprise', cancelled:'Annulé par le client',
+    proposed: mine?'Votre proposition attend une réponse':'Nouvel horaire proposé'}[a.status] || a.status;
+  return `<div class="card">
+    <h3>${esc(side==='business' ? (a.customer_name||'Client') : a.businesses?.name)}</h3>
+    <div>${esc(a.services?.name || 'Prestation')} · ${when(a.appointment_date)}</div>
+    ${a.proposed_at?`<div><b>Proposition : ${when(a.proposed_at)}</b></div>`:''}
+    ${a.customer_note?`<div class="muted">« ${esc(a.customer_note)} »</div>`:''}
+    <div class="muted">${label}</div>
+    ${canConfirm?`<button data-act="confirm" data-id="${a.id}">Confirmer</button>
+      <form class="prop" data-id="${a.id}"><input type="datetime-local" name="date" required aria-label="Autre horaire"><button class="alt">Proposer cet horaire</button></form>`:''}
+    ${open?`<button class="no" data-act="cancel" data-id="${a.id}">${side==='business'?'Refuser / annuler':'Annuler'}</button>`:''}
+  </div>`;
+}
+function bindAppts(){
+  onClick('[data-act]', async d => {
+    if(d.act==='cancel' && !confirm('Annuler ce rendez-vous ?')) return;
+    await run(db.rpc('respond_appointment',{p_id:d.id,p_action:d.act})); await render();
+  });
+  onSubmit('form.prop', async (v,f) => {
+    await run(db.rpc('respond_appointment',{p_id:f.dataset.id,p_action:'propose',p_date:new Date(v.date).toISOString()}));
+    say('Proposition envoyée.'); await render();
+  });
+}
+
+async function proView(){
+  const [biz] = await run(db.from('businesses').select('*').eq('owner_id',me.id).order('created_at').limit(1));
+  const tabs=[['home','Demandes'],['services','Services'],['profile','Mon entreprise']];
+  if(!biz) tab='profile';
+  if(tab==='profile'){
+    const b=biz||{};
+    const field=(n,l,req)=>`<input name="${n}" placeholder="${l}" value="${esc(b[n])}" ${req?'required':''}>`;
+    shell(tabs, `<div class="card"><h2>Mon entreprise</h2><p class="muted">Ces informations sont visibles publiquement.</p><form id="biz">
+      ${field('name','Nom de l’entreprise',1)}${field('category','Activité (coiffure, barbier…)')}${field('city','Ville')}${field('country','Pays')}
+      ${field('phone','Téléphone')}${field('email','E-mail professionnel')}
+      <textarea name="description" placeholder="Description">${esc(b.description)}</textarea><button>Enregistrer</button></form></div>`);
+    onSubmit('#biz', async v => {
+      await run(biz ? db.from('businesses').update(v).eq('id',biz.id) : db.from('businesses').insert({...v,owner_id:me.id}));
+      say('Enregistré.'); tab='services'; await render();
+    });
+  } else if(tab==='services'){
+    const list = await run(db.from('services').select('*').eq('business_id',biz.id).order('created_at'));
+    shell(tabs, `<div class="card"><h2>Ajouter un service</h2><form id="svc">
+      <input name="name" placeholder="Nom (ex. Coupe homme)" required>
+      <input name="price" type="number" min="0" step="0.01" placeholder="Prix">
+      <input name="duration_minutes" type="number" min="5" step="5" placeholder="Durée en minutes">
+      <button>Ajouter</button></form></div>
+      ${list.map(s=>`<div class="card"><h3>${esc(s.name)}</h3><div class="muted">${s.price??'–'} · ${s.duration_minutes??'–'} min · ${s.active?'visible':'masqué'}</div>
+      <button class="alt" data-toggle="${s.id}" data-on="${s.active?'':'1'}">${s.active?'Masquer':'Afficher'}</button></div>`).join('')}`);
+    onSubmit('#svc', async v => {
+      await run(db.from('services').insert({business_id:biz.id,name:v.name,price:v.price||null,duration_minutes:v.duration_minutes||null}));
+      await render();
+    });
+    onClick('[data-toggle]', async d => { await run(db.from('services').update({active:!!d.on}).eq('id',d.toggle)); await render() });
+  } else {
+    const list = await run(db.from('appointments').select('*, services(name)').eq('business_id',biz.id).order('appointment_date'));
+    shell(tabs, `<h2>Demandes reçues</h2><button class="alt" data-tab="home">Actualiser</button>
+      ${list.map(a=>apptCard(a,'business')).join('') || '<p>Aucune demande pour le moment.</p>'}`);
+    bindAppts();
+  }
+}
+
+async function clientView(){
+  const tabs=[['home','Rechercher'],['mine','Mes rendez-vous']];
+  if(tab==='mine'){
+    const list = await run(db.from('appointments').select('*, businesses(name), services(name)').eq('customer_id',me.id).order('appointment_date'));
+    shell(tabs, `<h2>Mes rendez-vous</h2><button class="alt" data-tab="mine">Actualiser</button>
+      ${list.map(a=>apptCard(a,'customer')).join('') || '<p>Aucun rendez-vous.</p>'}`);
+    return bindAppts();
+  }
+  shell(tabs, `<input id="q" placeholder="Nom, activité, ville ou pays" aria-label="Rechercher"><div id="res"></div>`);
+  let n = 0, wait;
+  const draw = async q => {
+    const mine = ++n, t = q.replace(/[,()%*\\"]/g,' ').trim();
+    let req = db.from('businesses').select('*').order('name').limit(50);
+    if(t) req = req.or(['name','category','city','country'].map(c=>`${c}.ilike.%${t}%`).join(','));
+    const list = await run(req), res = document.getElementById('res');
+    if(mine!==n || !res) return;
+    res.innerHTML = list.map(b=>`<div class="card"><h3>${esc(b.name)}</h3><div class="muted">${esc([b.category,b.city,b.country].filter(Boolean).join(' · '))}</div>
+      <button data-open="${b.id}">Voir les services</button></div>`).join('') || '<p>Aucun professionnel trouvé.</p>';
+    if(list.length===50) res.innerHTML += '<p class="muted">Précisez la recherche pour voir d’autres résultats.</p>';
+    onClick('[data-open]', d => bookView(list.find(b=>b.id===d.open), tabs));
+  };
+  document.getElementById('q').oninput = e => {clearTimeout(wait);wait=setTimeout(()=>draw(e.target.value),300)};
+  await draw('');
+}
+
+async function bookView(b, tabs){
+  const list = await run(db.from('services').select('*').eq('business_id',b.id).eq('active',true));
+  shell(tabs, `<div class="card"><h3>${esc(b.name)}</h3><div>${esc(b.description)}</div>
+    <div class="muted">${esc([b.city,b.phone,b.email].filter(Boolean).join(' · '))}</div></div>
+    ${list.length?`<div class="card"><h2>Demander un rendez-vous</h2><form id="book">
+    <select name="service_id">${list.map(s=>`<option value="${s.id}">${esc(s.name)}${s.price!=null?' – '+s.price:''}</option>`).join('')}</select>
+    <input type="datetime-local" name="date" required aria-label="Date et heure">
+    <textarea name="customer_note" placeholder="Message (facultatif, pas d’informations médicales)" maxlength="300"></textarea>
+    <button>Envoyer la demande</button></form></div>`:'<p>Aucun service disponible pour le moment.</p>'}`);
+  onSubmit('#book', async v => {
+    const d=new Date(v.date); if(d<=new Date()) return say('Choisissez un horaire futur.');
+    await run(db.from('appointments').insert({business_id:b.id,service_id:v.service_id,customer_id:me.id,
+      customer_name:me.user_metadata?.name||me.email,appointment_date:d.toISOString(),customer_note:v.customer_note||null}));
+    say('Demande envoyée.'); tab='mine'; await render();
+  });
+}
+
+async function render(){
+  if(!me) return authView();
+  try{ await (isPro()?proView():clientView()) }catch(e){console.error(e)}
+}
+db.auth.onAuthStateChange((event, session) => {
+  const u = session?.user || null;
+  if(event!=='INITIAL_SESSION' && u?.id===me?.id) return;
+  me = u; tab='home'; setTimeout(render,0);
+});
+</script>
+</body>
+</html>
